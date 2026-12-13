@@ -1,0 +1,68 @@
+# Seal: Rails runs its test suite on Buildkite, not GitHub Actions. This
+# workflow runs the Active Storage suite on the fork and builds the
+# activestorage gem the way tools/releaser does (gem build activestorage.gemspec).
+name: seal-build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      test-files:
+        description: "Space-separated test files relative to activestorage/ (empty runs the full suite)"
+        required: false
+        default: ""
+
+jobs:
+  activestorage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: ruby:3.3-bookworm
+    env:
+      BUNDLE_WITHOUT: "db:job:cable:doc:rubocop:mdl:lint"
+      BUNDLE_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Active Storage system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ffmpeg mupdf mupdf-tools poppler-utils libvips42 imagemagick libsqlite3-dev libyaml-dev
+
+      # test/javascript_package_test.rb runs `yarn build` to check the compiled
+      # app/assets/javascripts/activestorage{,.esm}.js match app/javascript.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Yarn install
+        run: |
+          npm install -g yarn@1
+          yarn install --frozen-lockfile
+
+      - name: Bundle install
+        run: |
+          gem install bundler -v 2.5.4
+          bundle _2.5.4_ install
+
+      - name: Test
+        working-directory: activestorage
+        env:
+          TEST_FILES: ${{ inputs.test-files }}
+        run: |
+          if [ -n "$TEST_FILES" ]; then
+            bundle _2.5.4_ exec ruby -w -Itest -Iapp/controllers -e 'ARGV.each { |f| require File.expand_path(f) }' $TEST_FILES
+          else
+            bundle _2.5.4_ exec rake test
+          fi
+
+      - name: Build gem
+        working-directory: activestorage
+        run: gem build activestorage.gemspec
+
+      - name: Upload gem
+        uses: actions/upload-artifact@v4
+        with:
+          name: activestorage-gem
+          path: activestorage/activestorage-*.gem
+          if-no-files-found: error
